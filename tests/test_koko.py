@@ -1,3 +1,4 @@
+import asyncio
 import unittest
 from pathlib import Path
 
@@ -141,6 +142,27 @@ class KoKoEventBufferTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(transcript.buffer_gap)
         self.assertEqual(transcript.dropped_event_count, 1)
         self.assertEqual(transcript.raw_text(), "twothree")
+
+    async def test_drain_until_idle_returns_when_completion_marker_seen(
+        self,
+    ) -> None:
+        session = self.make_session()
+        end_marker = "__MCP_JMS_EXIT_STATUS_early__"
+        await session._record_message(b"running\n")
+        await session._record_message(f"{end_marker}:0\n".encode())
+
+        started = asyncio.get_event_loop().time()
+        transcript = await session.drain_until_idle(
+            after_seq=0,
+            idle_timeout_seconds=60.0,
+            total_timeout_seconds=120.0,
+            completion_end_marker=end_marker,
+        )
+        elapsed = asyncio.get_event_loop().time() - started
+
+        self.assertLess(elapsed, 2.0)
+        self.assertFalse(transcript.idle_timeout)
+        self.assertIn(end_marker, transcript.raw_text())
 
 
 class TerminalIdentityProtocolTests(unittest.TestCase):

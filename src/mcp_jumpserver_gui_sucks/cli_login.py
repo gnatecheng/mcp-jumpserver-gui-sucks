@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import getpass
-import re
 import logging
+import re
+import sys
 from dataclasses import dataclass, field
 from html import unescape
 from typing import Any, Iterable
@@ -11,7 +12,11 @@ from urllib.parse import urljoin, urlparse
 import httpx
 
 from .auth_state import AuthState, build_cookie_state_from_jar
-from .captcha import fetch_captcha_challenge, save_and_open_captcha_challenge
+from .captcha import (
+    build_captcha_form_fields,
+    fetch_captcha_challenge,
+    resolve_captcha_answer,
+)
 from .client import JumpServerClient
 from .config import Settings
 from .crypto import encrypt_password
@@ -227,21 +232,9 @@ class JumpServerCLILogin:
             return {}
 
         LOGGER.info("Captcha challenge detected for the CLI web login flow.")
-        saved_path, open_error = save_and_open_captcha_challenge(challenge)
-        print(f"Captcha challenge image saved to {saved_path}")
-        if open_error:
-            print(f"Could not open the captcha image automatically: {open_error}")
-        else:
-            print("Opened the captcha image in the system viewer.")
-        print("If the captcha image shows a math expression, enter the computed result.")
-
-        captcha_code = input("Enter captcha answer: ").strip()
-        if not captcha_code:
-            raise LoginFlowError("Missing captcha value.")
-        return {
-            "captcha_0": challenge.key,
-            "captcha_1": captcha_code,
-        }
+        interactive = bool(getattr(sys.stdin, "isatty", lambda: False)())
+        captcha_code = resolve_captcha_answer(challenge, interactive=interactive)
+        return build_captcha_form_fields(challenge, captcha_code)
 
     def _absolute_url(self, path: str) -> str:
         return urljoin(f"{self._base_url}/", path.lstrip("/"))
@@ -373,12 +366,27 @@ class JumpServerCLILogin:
         LOGGER.info("Checking whether the current cookie jar is a real web session.")
         response = self._client.get(USER_SESSION_API_PATH)
         raise_for_unexpected_status(response, {200})
-        payload = extract_response_json(response)
-        if not isinstance(payload, dict):
-            raise LoginFlowError("The user-session endpoint returned a non-object payload.")
-        if not payload.get("ok"):
-            raise LoginFlowError(f"JumpServer did not confirm the web session: {payload}")
-        return payload
+        body = (response.text or "").strip()
+        if body:
+            payload = extract_response_json(response)
+            if not isinstance(payload, dict):
+                raise LoginFlowError(
+                    "The user-session endpoint returned a non-object payload."
+                )
+            if not payload.get("ok"):
+                raise LoginFlowError(
+                    f"JumpServer did not confirm the web session: {payload}"
+                )
+            return payload
+
+        profile_response = self._client.get("/api/v1/users/profile/")
+        raise_for_unexpected_status(profile_response, {200})
+        profile = extract_response_json(profile_response)
+        if not isinstance(profile, dict) or not profile.get("username"):
+            raise LoginFlowError(
+                "JumpServer user-session was empty and profile probe did not confirm login."
+            )
+        return {"ok": True, "username": profile.get("username")}
 
     def establish_web_session(
         self,
@@ -608,7 +616,9 @@ class JumpServerCLILogin:
         cookies = build_cookie_state(self._client, self._base_url)
         cookie_lookup = {cookie.name: cookie.value for cookie in cookies}
         headers: dict[str, str] = {}
-        csrf_token = self._client.headers.get("X-CSRFToken") or cookie_lookup.get("jms_csrftoken")
+        csrf_token = cookie_lookup.get("jms_csrftoken") or self._client.headers.get(
+            "X-CSRFToken"
+        )
         if csrf_token:
             headers["X-CSRFToken"] = csrf_token
         org_id = self._client.headers.get("X-JMS-ORG") or cookie_lookup.get("X-JMS-ORG") or self._org_id
@@ -642,8 +652,10 @@ class JumpServerCLILogin:
         headers = dict(existing_headers or {})
         cookies = build_cookie_state(self._client, self._base_url)
         cookie_lookup = {cookie.name: cookie.value for cookie in cookies}
-        csrf_token = self._client.headers.get("X-CSRFToken") or cookie_lookup.get("jms_csrftoken")
-        if csrf_token and "X-CSRFToken" not in headers:
+        csrf_token = cookie_lookup.get("jms_csrftoken") or self._client.headers.get(
+            "X-CSRFToken"
+        )
+        if csrf_token:
             headers["X-CSRFToken"] = csrf_token
         if self._org_id and "X-JMS-ORG" not in headers:
             headers["X-JMS-ORG"] = self._org_id
@@ -677,7 +689,9 @@ class JumpServerCLILogin:
         cookies = build_cookie_state(self._client, self._base_url)
         cookie_lookup = {cookie.name: cookie.value for cookie in cookies}
         headers: dict[str, str] = {}
-        csrf_token = self._client.headers.get("X-CSRFToken") or cookie_lookup.get("jms_csrftoken")
+        csrf_token = cookie_lookup.get("jms_csrftoken") or self._client.headers.get(
+            "X-CSRFToken"
+        )
         if csrf_token:
             headers["X-CSRFToken"] = csrf_token
         org_id = self._client.headers.get("X-JMS-ORG") or cookie_lookup.get("X-JMS-ORG") or self._org_id

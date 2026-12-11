@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import logging
+import os
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 import re
@@ -41,7 +43,14 @@ def fetch_captcha_challenge(client: httpx.Client, html: str) -> CaptchaChallenge
 
 
 def default_captcha_path(captcha_key: str) -> Path:
-    return Path("/private/tmp") / f"jumpserver-captcha-{captcha_key}.png"
+    base = os.environ.get("MCP_JUMPSERVER_GUI_SUCKS_CAPTCHA_DIR", "").strip()
+    if base:
+        root = Path(base).expanduser()
+    elif sys.platform == "darwin":
+        root = Path("/private/tmp")
+    else:
+        root = Path(tempfile.gettempdir())
+    return root / f"jumpserver-captcha-{captcha_key}.png"
 
 
 def save_captcha_challenge(
@@ -65,6 +74,51 @@ def open_captcha_path(path: Path) -> str | None:
     except subprocess.CalledProcessError as exc:
         return f"The image opener command failed with exit status {exc.returncode}."
     return None
+
+
+def resolve_captcha_answer(
+    challenge: CaptchaChallenge,
+    *,
+    interactive: bool = True,
+    force_manual: bool = False,
+) -> str:
+    """Solve arithmetic captcha or prompt on a TTY."""
+    from .cli_login import LoginFlowError
+    from .math_captcha_solver import CaptchaSolveError, auto_captcha_enabled, solve_arithmetic_captcha_image
+
+    if auto_captcha_enabled() and not force_manual:
+        try:
+            answer = solve_arithmetic_captcha_image(challenge.image_bytes)
+            LOGGER.info("Arithmetic captcha solved automatically.")
+            return answer
+        except CaptchaSolveError as exc:
+            LOGGER.warning("Auto captcha solve failed: %s", exc)
+
+    if not interactive:
+        raise LoginFlowError(
+            "Arithmetic captcha is required but automatic solving failed. "
+            "Install tesseract-ocr or set MCP_JUMPSERVER_GUI_SUCKS_AUTO_CAPTCHA=false "
+            "and complete login interactively."
+        )
+
+    saved_path, open_error = save_and_open_captcha_challenge(challenge)
+    print(f"Captcha challenge image saved to {saved_path}")
+    if open_error:
+        print(f"Could not open the captcha image automatically: {open_error}")
+    else:
+        print("Opened the captcha image in the system viewer.")
+    print("If the captcha image shows a math expression, enter the computed result.")
+    answer = input("Enter captcha answer: ").strip()
+    if not answer:
+        raise LoginFlowError("Missing captcha value.")
+    return answer
+
+
+def build_captcha_form_fields(challenge: CaptchaChallenge, answer: str) -> dict[str, str]:
+    return {
+        "captcha_0": challenge.key,
+        "captcha_1": answer.strip(),
+    }
 
 
 def save_and_open_captcha_challenge(

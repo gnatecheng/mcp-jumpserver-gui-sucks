@@ -54,7 +54,7 @@ class JumpServerClient:
         if self._settings.org_id:
             headers["X-JMS-ORG"] = self._settings.org_id
 
-        csrf_token = headers.get("X-CSRFToken") or cookie_lookup.get("jms_csrftoken")
+        csrf_token = cookie_lookup.get("jms_csrftoken") or headers.get("X-CSRFToken")
         if csrf_token:
             headers["X-CSRFToken"] = csrf_token
 
@@ -149,13 +149,49 @@ class JumpServerClient:
             ) from exc
 
     async def check_session(self) -> dict[str, Any]:
-        payload = await self._request_json(
-            "GET", "/api/v1/authentication/user-session/"
+        path = "/api/v1/authentication/user-session/"
+        request_url, request_headers = self._apply_request_auth(
+            method="GET",
+            path=path,
+            params=None,
+            headers=self._build_headers(),
         )
+        async with httpx.AsyncClient(
+            cookies=self._build_cookies(),
+            timeout=self._settings.request_timeout_seconds,
+            verify=self._settings.verify_tls,
+            trust_env=self._settings.use_environment_proxy,
+        ) as client:
+            response = await client.request(
+                "GET", request_url, headers=request_headers
+            )
+
+        if response.status_code >= 400:
+            detail = (response.text or "").strip() or None
+            raise JumpServerAPIError(
+                method="GET",
+                path=path,
+                status_code=response.status_code,
+                detail=detail,
+            )
+
+        if not (response.text or "").strip():
+            profile = await self.get_profile()
+            return {"ok": True, "username": profile.get("username")}
+
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise JumpServerAPIError(
+                method="GET",
+                path=path,
+                status_code=response.status_code,
+                detail="Expected a JSON response.",
+            ) from exc
         if not isinstance(payload, dict):
             raise JumpServerAPIError(
                 method="GET",
-                path="/api/v1/authentication/user-session/",
+                path=path,
                 status_code=200,
                 detail="Expected a JSON object response.",
             )

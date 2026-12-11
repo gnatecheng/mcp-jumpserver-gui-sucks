@@ -16,6 +16,12 @@ dependencies = [
     "websockets>=16.0",
 ]
 
+[project.optional-dependencies]
+captcha = [
+    "opencv-python-headless>=4.10.0",
+    "Pillow>=10.0.0",
+]
+
 [project.scripts]
 mcp-jumpserver-gui-sucks = "mcp_jumpserver_gui_sucks.cli:main"
 

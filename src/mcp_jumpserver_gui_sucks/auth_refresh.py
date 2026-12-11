@@ -66,7 +66,7 @@ def enrich_auth_state_with_cookies(
     cookies = build_cookie_state_from_jar(cookie_jar, auth_state.base_url or settings.base_url)
     cookie_lookup = {cookie.name: cookie.value for cookie in cookies}
     headers = dict(auth_state.headers)
-    csrf_token = headers.get("X-CSRFToken") or cookie_lookup.get("jms_csrftoken")
+    csrf_token = cookie_lookup.get("jms_csrftoken") or headers.get("X-CSRFToken")
     if csrf_token:
         headers["X-CSRFToken"] = csrf_token
     org_id = settings.org_id or headers.get("X-JMS-ORG") or cookie_lookup.get("X-JMS-ORG")
@@ -148,15 +148,22 @@ async def refresh_terminal_cookie_session(
                 status_code=response.status_code,
                 detail=detail,
             )
-        try:
-            payload = response.json()
-        except ValueError as exc:
-            raise JumpServerAPIError(
-                method="GET",
-                path=USER_SESSION_API_PATH,
-                status_code=response.status_code,
-                detail="Expected a JSON response.",
-            ) from exc
+        if not (response.text or "").strip():
+            from .client import JumpServerClient
+
+            api = JumpServerClient(settings, auth_state)
+            profile = await api.get_profile()
+            payload = {"ok": True, "username": profile.get("username")}
+        else:
+            try:
+                payload = response.json()
+            except ValueError as exc:
+                raise JumpServerAPIError(
+                    method="GET",
+                    path=USER_SESSION_API_PATH,
+                    status_code=response.status_code,
+                    detail="Expected a JSON response.",
+                ) from exc
 
         if not isinstance(payload, dict):
             raise JumpServerAPIError(

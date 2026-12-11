@@ -4,6 +4,7 @@ import asyncio
 import atexit
 import contextlib
 import logging
+import os
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -487,6 +488,15 @@ class TerminalSessionManager:
                 identity_marker=identity_marker,
                 exit_shell=False,
             )
+            if os.environ.get("MCP_JUMPSERVER_GUI_SUCKS_RUN_AS_ROOT", "").strip().lower() in {
+                "1",
+                "true",
+                "yes",
+                "on",
+            }:
+                from .koko import wrap_exec_script_as_root
+
+                script = wrap_exec_script_as_root(script)
             await session.terminal.send_terminal_data(script)
             session.pending_inputs.append(normalize_terminal_text(script))
             session.start_command(command_id)
@@ -496,6 +506,7 @@ class TerminalSessionManager:
                 after_seq=before_seq,
                 idle_timeout_seconds=settle_timeout_seconds,
                 total_timeout_seconds=total_timeout_seconds,
+                completion_end_marker=end_marker,
             )
             command_raw = normalize_terminal_text(transcript.raw_text())
             command_text = strip_ansi_sequences(command_raw)

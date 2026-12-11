@@ -110,6 +110,11 @@ class AuthState:
     def cookie_lookup(self) -> dict[str, str]:
         return {cookie.name: cookie.value for cookie in self.cookies}
 
+    def resolved_csrf_token(self) -> str:
+        """Prefer live jms_csrftoken cookie over a stale persisted X-CSRFToken header."""
+        lookup = self.cookie_lookup()
+        return lookup.get("jms_csrftoken") or self.headers.get("X-CSRFToken") or ""
+
     def get_cookie(self, name: str) -> CookieState | None:
         for cookie in self.cookies:
             if cookie.name == name:

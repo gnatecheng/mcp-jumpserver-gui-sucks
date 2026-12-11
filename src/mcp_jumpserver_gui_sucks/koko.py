@@ -468,6 +468,7 @@ class KoKoTerminalSession:
         idle_timeout_seconds: float,
         total_timeout_seconds: float,
         after_seq: int | None = None,
+        completion_end_marker: str | None = None,
     ) -> Transcript:
         start_seq = self.current_seq() if after_seq is None else max(0, after_seq)
         transcript = Transcript(from_seq=start_seq, next_seq=start_seq)
@@ -495,6 +496,10 @@ class KoKoTerminalSession:
                         transcript.close_reason = event.close_reason
                 current_seq = transcript.next_seq
                 if transcript.connection_closed:
+                    return transcript
+                if completion_end_marker and _transcript_shows_completion(
+                    transcript, completion_end_marker
+                ):
                     return transcript
 
             if self._connection_closed:
@@ -625,6 +630,16 @@ def build_exec_script(
     return script
 
 
+def wrap_exec_script_as_root(script: str) -> str:
+    """Run the full marker script under root (one PTY line; heredoc is unreliable over KoKo)."""
+    import base64
+    import shlex
+
+    payload = base64.b64encode(script.encode("utf-8")).decode("ascii")
+    # login shell so /usr/local/bin/kubectl and kubeconfig match Luna root (non-login sudo bash lacks PATH).
+    return f"echo {shlex.quote(payload)} | base64 -d | sudo -n bash -lc 'bash -s'\n"
+
+
 def extract_terminal_identity(
     text: str,
     *,
@@ -648,6 +663,17 @@ def extract_terminal_identity(
     }
     cleaned = f"{text[: match.start()]}{text[match.end() :]}"
     return identity, cleaned
+
+
+def _transcript_shows_completion(
+    transcript: Transcript,
+    end_marker: str,
+) -> bool:
+    if not end_marker:
+        return False
+    raw = normalize_terminal_text(transcript.raw_text())
+    text = strip_ansi_sequences(raw)
+    return bool(re.search(rf"{re.escape(end_marker)}:\d+", text))
 
 
 def extract_between_markers(
@@ -809,6 +835,7 @@ async def execute_koko_command(
             after_seq=after_seq,
             idle_timeout_seconds=command_idle_timeout_seconds,
             total_timeout_seconds=total_timeout_seconds,
+            completion_end_marker=end_marker,
         )
         command_raw = normalize_terminal_text(command_transcript.raw_text())
         exit_status, command_without_marker = extract_between_markers(

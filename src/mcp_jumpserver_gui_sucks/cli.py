@@ -164,6 +164,89 @@ def build_parser() -> argparse.ArgumentParser:
         help="Hard timeout for the command phase.",
     )
 
+    terminal_worker_parser = subparsers.add_parser(
+        "terminal-worker",
+        help="Long-lived KoKo session worker (Unix socket) for fast repeated exec.",
+    )
+    terminal_worker_sub = terminal_worker_parser.add_subparsers(dest="worker_command")
+
+    terminal_worker_serve = terminal_worker_sub.add_parser(
+        "serve",
+        help="Run the worker until SIGTERM; keeps one managed terminal session open.",
+    )
+    terminal_worker_serve.add_argument(
+        "--socket",
+        required=True,
+        help="Unix socket path for JSON-line requests.",
+    )
+    terminal_worker_serve.add_argument(
+        "--pid-file",
+        default="",
+        help="Optional file to write the worker PID while running.",
+    )
+    terminal_worker_serve.add_argument("--asset-ref", required=True, help="Target asset reference.")
+    terminal_worker_serve.add_argument(
+        "--account-ref",
+        required=True,
+        help="Target account reference.",
+    )
+    terminal_worker_serve.add_argument("--protocol", default="ssh", help="Target protocol.")
+    terminal_worker_serve.add_argument(
+        "--connect-method",
+        default="web_cli",
+        help="Connect method for the token.",
+    )
+    terminal_worker_serve.add_argument(
+        "--startup-idle-timeout-seconds",
+        type=float,
+        default=1.5,
+        help="Startup drain before the first command.",
+    )
+
+    terminal_worker_call = terminal_worker_sub.add_parser(
+        "call",
+        help="Send one request to a running worker and print the JSON response.",
+    )
+    terminal_worker_call.add_argument("--socket", required=True, help="Worker Unix socket path.")
+    terminal_worker_call.add_argument(
+        "--op",
+        required=True,
+        choices=("ping", "shutdown", "close_session", "run"),
+        help="Worker operation.",
+    )
+    terminal_worker_call.add_argument(
+        "--command",
+        default="",
+        help="Remote command when --op run.",
+    )
+    terminal_worker_call.add_argument(
+        "--command-idle-timeout-seconds",
+        type=float,
+        default=1.5,
+        dest="settle_timeout_seconds",
+    )
+    terminal_worker_call.add_argument(
+        "--total-timeout-seconds",
+        type=float,
+        default=20.0,
+    )
+    terminal_worker_call.add_argument(
+        "--run-as-root",
+        action="store_true",
+        help="Set MCP_JUMPSERVER_GUI_SUCKS_RUN_AS_ROOT for this run.",
+    )
+    terminal_worker_call.add_argument(
+        "--no-run-as-root",
+        action="store_true",
+        help="Clear MCP_JUMPSERVER_GUI_SUCKS_RUN_AS_ROOT for this run.",
+    )
+    terminal_worker_call.add_argument(
+        "--client-timeout-seconds",
+        type=float,
+        default=600.0,
+        help="Socket read timeout for the worker response.",
+    )
+
     terminal_shell_parser = subparsers.add_parser(
         "terminal-shell",
         help="Open a line-oriented interactive KoKo shell in the current CLI process.",
@@ -467,6 +550,89 @@ def terminal_exec_command(args: argparse.Namespace) -> int:
     return exit_code
 
 
+def terminal_worker_serve_command(args: argparse.Namespace) -> int:
+    from .terminal_worker import serve_terminal_worker
+
+    try:
+        asyncio.run(
+            serve_terminal_worker(
+                args.socket,
+                pid_file=args.pid_file,
+                asset_ref=args.asset_ref,
+                account_ref=args.account_ref,
+                protocol=args.protocol,
+                connect_method=args.connect_method,
+                startup_idle_timeout_seconds=args.startup_idle_timeout_seconds,
+            )
+        )
+    except KeyboardInterrupt:
+        return 130
+    return 0
+
+
+def terminal_worker_call_command(args: argparse.Namespace) -> int:
+    from .terminal_worker import unix_request
+
+    request: dict = {"op": args.op}
+    if args.op == "run":
+        if not args.command.strip():
+            print_json(
+                {
+                    "error": "--command is required when --op run",
+                    "error_type": "ValueError",
+                }
+            )
+            return 2
+        request["command"] = args.command
+        request["settle_timeout_seconds"] = args.settle_timeout_seconds
+        request["total_timeout_seconds"] = args.total_timeout_seconds
+        if args.run_as_root and args.no_run_as_root:
+            print_json(
+                {
+                    "error": "Use only one of --run-as-root and --no-run-as-root",
+                    "error_type": "ValueError",
+                }
+            )
+            return 2
+        if args.run_as_root:
+            request["run_as_root"] = True
+        elif args.no_run_as_root:
+            request["run_as_root"] = False
+
+    try:
+        payload = unix_request(
+            args.socket,
+            request,
+            timeout_seconds=args.client_timeout_seconds,
+        )
+    except Exception as exc:
+        print_json({"error": str(exc), "error_type": type(exc).__name__})
+        return 1
+    print_json(payload)
+    if payload.get("error"):
+        return 1
+    if args.op == "run":
+        exit_status = payload.get("exit_status")
+        if isinstance(exit_status, int):
+            return exit_status
+        return 0 if payload.get("command_completed") else 1
+    return 0
+
+
+def terminal_worker_command(args: argparse.Namespace) -> int:
+    if args.worker_command == "serve":
+        return terminal_worker_serve_command(args)
+    if args.worker_command == "call":
+        return terminal_worker_call_command(args)
+    print_json(
+        {
+            "error": "Missing terminal-worker subcommand. Use serve or call.",
+            "error_type": "ValueError",
+        }
+    )
+    return 2
+
+
 def print_terminal_text(text: str) -> None:
     if not text:
         return
@@ -672,6 +838,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         if args.command == "terminal-exec":
             return terminal_exec_command(args)
+
+        if args.command == "terminal-worker":
+            return terminal_worker_command(args)
 
         if args.command == "terminal-shell":
             return terminal_shell_command(args)
