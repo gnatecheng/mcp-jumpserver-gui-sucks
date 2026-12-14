@@ -12,6 +12,15 @@ from mcp_jumpserver_gui_sucks.terminal_manager import TerminalSessionManager
 
 
 class TerminalAccountResolutionTests(unittest.IsolatedAsyncioTestCase):
+    def test_account_connection_token_ref_prefers_alias_over_uuid(self) -> None:
+        account = {
+            "id": "ef842891-76bb-4007-b0a8-15a6cb0941c9",
+            "alias": "cube-ops",
+            "name": "cube-ops",
+            "username": "ops",
+        }
+        self.assertEqual(service.account_connection_token_ref(account), "cube-ops")
+
     async def test_asset_resolution_accepts_jumpserver_name_address_display(self) -> None:
         asset = {
             "id": "asset-uuid",

@@ -507,6 +507,17 @@ def build_account_resolution_summary(raw: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def account_connection_token_ref(account: dict[str, Any]) -> str:
+    """Value for ConnectionToken.account on POST /authentication/connection-token/."""
+    for key in ("alias", "name", "username", "id"):
+        value = account.get(key)
+        if value:
+            return str(value)
+    raise TargetResolutionError(
+        "Resolved account has no alias, name, username, or id for connection-token creation."
+    )
+
+
 def resolve_unique_match(
     *,
     reference: str,
@@ -765,7 +776,7 @@ async def resolve_terminal_tool_target(
     )
     return (
         str(resolved["asset"]["id"]),
-        str(resolved["account"]["id"]),
+        account_connection_token_ref(resolved["account"]),
         resolved,
     )
 
